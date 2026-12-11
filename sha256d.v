@@ -7,8 +7,13 @@ module main
 // their SHA-256 state ("midstate") is computed once. Only the last 16 bytes
 // (time, bits, nonce) change while scanning.
 
-const sha256_iv = [u32(0x6a09e667), 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c,
-	0x1f83d9ab, 0x5be0cd19]!
+// A function instead of a const: mutating a copy of a const triggers a
+// "mutable reference to immutable value" notice in V.
+@[inline]
+fn sha256_iv_state() [8]u32 {
+	return [u32(0x6a09e667), 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+		0x5be0cd19]!
+}
 
 const sha256_k = [u32(0x428a2f98), 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
 	0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
@@ -77,7 +82,7 @@ fn sha256_compress(mut h [8]u32, block []u8) {
 }
 
 fn sha256(data []u8) [8]u32 {
-	mut h := sha256_iv
+	mut h := sha256_iv_state()
 	mut msg := data.clone()
 	bitlen := u64(data.len) * 8
 	msg << u8(0x80)
@@ -112,7 +117,7 @@ fn state_to_bytes(h [8]u32) [32]u8 {
 // 80-byte Bitcoin header. `prefix` must be exactly 64 bytes.
 fn header_midstate(prefix []u8) [8]u32 {
 	assert prefix.len == 64
-	mut h := sha256_iv
+	mut h := sha256_iv_state()
 	sha256_compress(mut h, prefix)
 	return h
 }
@@ -125,7 +130,10 @@ fn sha256_from_midstate(mid [8]u32, tail []u8) [8]u32 {
 	// message length 640 bits = 0x280, big-endian at the end of the block
 	blk[62] = u8(0x02)
 	blk[63] = u8(0x80)
-	mut h := mid
+	mut h := [8]u32{}
+	for i in 0 .. 8 {
+		h[i] = mid[i]
+	}
 	sha256_compress(mut h, blk[..])
 	return h
 }
@@ -140,7 +148,7 @@ fn sha256d_from_midstate(mid [8]u32, tail []u8) [8]u32 {
 	copy(mut blk2[0..32], digest)
 	blk2[32] = u8(0x80)
 	blk2[62] = u8(0x01) // 256 bits
-	mut h2 := sha256_iv
+	mut h2 := sha256_iv_state()
 	sha256_compress(mut h2, blk2[..])
 	return h2
 }
