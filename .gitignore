@@ -1,0 +1,7 @@
+# local binaries and build artefacts
+*.exe
+*.o
+*.obj
+
+# personal miner configuration (address, pool, worker)
+miner.conf

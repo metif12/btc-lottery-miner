@@ -1,0 +1,13 @@
+# btc-lottery-miner configuration (copy to miner.conf).
+# Command line flags (--address, --pool, ...) override these values.
+
+# Receiving address for the block reward (coinbase). Public address only,
+# never put a private key on the mining machine.
+address = bc1qyourreceivingaddresshere
+
+pool = solo.ckpool.org
+port = 3333
+worker = vminer
+
+# gpu = 0                 # index from `v run . devices`; unset = biggest GPU
+chunk = 67108864          # nonces per GPU launch (multiple of 256)
