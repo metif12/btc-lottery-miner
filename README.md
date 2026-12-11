@@ -29,6 +29,7 @@ v run . devices      # لیست GPUهای OpenCL
 v run . selftest     # مقایسهٔ هستهٔ GPU با پیاده‌سازی V (SHA-256d)
 v run . bench --seconds 10
 v run . odds --hashrate 500e6
+v run . stats --samples 20000   # bit balance + avalanche check
 v run . mine         # تنظیمات از miner.conf خوانده می‌شود
 ```
 

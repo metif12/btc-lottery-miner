@@ -53,6 +53,8 @@ mut:
 	buf_target  voidptr
 	buf_found   voidptr
 	buf_debug   voidptr
+	kernel2     voidptr
+	wide        bool
 	max_found   u32 = 256
 	max_debug   u32 = 4096
 	local_size  u32 = 256
@@ -149,6 +151,10 @@ pub fn gpu_init(mut g GpuMiner, dev GpuDevice) ! {
 	if isnil(g.kernel) {
 		return error('clCreateKernel failed: ${err}')
 	}
+	g.kernel2 = C.clx_kernel(g.program, c'sha256d_scan2', &err)
+	if isnil(g.kernel2) {
+		return error('clCreateKernel (2-way) failed: ${err}')
+	}
 	g.buf_mid = C.clx_buffer(g.ctx, 32, clx_mem_read_only, &err)
 	g.buf_target = C.clx_buffer(g.ctx, 32, clx_mem_read_only, &err)
 	g.buf_found = C.clx_buffer(g.ctx, u64(g.max_found + 1) * 4, clx_mem_read_write, &err)
@@ -196,6 +202,47 @@ pub fn gpu_scan(mut g GpuMiner, mid [8]u32, w0 u32, ntime u32, nbits u32, base_n
 	g.set_common_args(mid, w0, ntime, nbits, base_nonce, target)
 	C.clx_arg_u32(g.kernel, 8, 0)
 	C.clx_ndrange(g.queue, g.kernel, u64(n), u64(g.local_size))
+	C.clx_finish(g.queue)
+	C.clx_read(g.queue, g.buf_found, found_buf.data, u64(found_buf.len * 4))
+	mut out := []u32{}
+	got := found_buf[0]
+	mut i := 0
+	for i < int(got) && i < int(g.max_found) {
+		out << found_buf[1 + i]
+		i++
+	}
+	return out
+}
+
+// gpu_scan_wide is the 2-way kernel: each work item hashes two consecutive
+// nonces. `count` must be even; the effective range is rounded to the local
+// work size.
+pub fn gpu_scan_wide(mut g GpuMiner, mid [8]u32, w0 u32, ntime u32, nbits u32, base_nonce u32, count u32, target [8]u32) []u32 {
+	if !g.initialized || count < 2 {
+		return []
+	}
+	n := count - (count % (g.local_size * 2))
+	if n == 0 {
+		return []
+	}
+	mut found_buf := []u32{len: int(g.max_found) + 1}
+	found_buf[0] = 0
+	C.clx_write(g.queue, g.buf_found, found_buf.data, u64(found_buf.len * 4))
+	mid_a := fa8_to_arr(mid)
+	tgt_a := fa8_to_arr(target)
+	C.clx_write(g.queue, g.buf_mid, mid_a.data, 32)
+	C.clx_write(g.queue, g.buf_target, tgt_a.data, 32)
+	C.clx_arg_buffer(g.kernel2, 0, g.buf_mid)
+	C.clx_arg_u32(g.kernel2, 1, w0)
+	C.clx_arg_u32(g.kernel2, 2, ntime)
+	C.clx_arg_u32(g.kernel2, 3, nbits)
+	C.clx_arg_u32(g.kernel2, 4, base_nonce)
+	C.clx_arg_buffer(g.kernel2, 5, g.buf_target)
+	C.clx_arg_buffer(g.kernel2, 6, g.buf_found)
+	C.clx_arg_u32(g.kernel2, 7, g.max_found)
+	C.clx_arg_u32(g.kernel2, 8, 0)
+	C.clx_arg_buffer(g.kernel2, 9, g.buf_debug)
+	C.clx_ndrange(g.queue, g.kernel2, u64(n / 2), u64(g.local_size))
 	C.clx_finish(g.queue)
 	C.clx_read(g.queue, g.buf_found, found_buf.data, u64(found_buf.len * 4))
 	mut out := []u32{}
@@ -287,6 +334,18 @@ pub fn gpu_selftest(mut g GpuMiner) !int {
 	if gfs != cf {
 		mismatches++
 	}
+	// 2-way kernel: same check with a target that yields a handful of hits
+	wide_count := u32(512)
+	wide_target := [u32(0x0fffffff), 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff,
+		0xffffffff, 0xffffffff]!
+	gwf := gpu_scan_wide(mut g, mid, w0, ntime, nbits, u32(9000), wide_count, wide_target)
+	mut cwf := scan_cpu(mid, tail_prefix, u32(9000), wide_count, wide_target)
+	cwf.sort()
+	mut gwfs := gwf.clone()
+	gwfs.sort()
+	if gwfs != cwf {
+		mismatches++
+	}
 	return mismatches
 }
 
@@ -298,6 +357,7 @@ pub fn (mut g GpuMiner) release() {
 	C.clx_release(g.buf_found)
 	C.clx_release(g.buf_target)
 	C.clx_release(g.buf_mid)
+	C.clx_release_kernel(g.kernel2)
 	C.clx_release_kernel(g.kernel)
 	C.clx_release_program(g.program)
 	C.clx_release_queue(g.queue)

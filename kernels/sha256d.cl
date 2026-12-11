@@ -131,3 +131,120 @@ __kernel void sha256d_scan(
 			found[1 + idx] = nonce;
 	}
 }
+
+// ---------------------------------------------------------------------------
+// 2-way variant: each work item hashes two nonces side by side with uint2
+// vectors. SHA-256 is latency bound, so independent lanes let the GPU overlap
+// dependent instructions. Same maths, same target comparison.
+// ---------------------------------------------------------------------------
+
+static void sha256_block2(uint2 h[8], uint2 w[16]) {
+	uint2 a = h[0], b = h[1], c = h[2], d = h[3];
+	uint2 e = h[4], f = h[5], g = h[6], hh = h[7];
+
+#pragma unroll
+	for (int i = 0; i < 64; ++i) {
+		uint2 wi = w[i & 15];
+		if (i >= 16) {
+			wi += SSIG1(w[(i + 14) & 15]) + w[(i + 9) & 15] + SSIG0(w[(i + 1) & 15]);
+			w[i & 15] = wi;
+		}
+		uint2 t1 = hh + BSIG1(e) + CH(e, f, g) + (uint2)(SHA256_K[i], SHA256_K[i]) + wi;
+		uint2 t2 = BSIG0(a) + MAJ(a, b, c);
+		hh = g;
+		g = f;
+		f = e;
+		e = d + t1;
+		d = c;
+		c = b;
+		b = a;
+		a = t1 + t2;
+	}
+	h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+	h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+}
+
+static bool meets_target_lane(const uint2 h[8], __global const uint *target, int lane) {
+#pragma unroll
+	for (int i = 0; i < 8; ++i) {
+		uint raw = (lane == 0) ? h[7 - i].x : h[7 - i].y;
+		uint x = BSWAP(raw);
+		uint t = target[i];
+		if (x < t)
+			return true;
+		if (x > t)
+			return false;
+	}
+	return true;
+}
+
+__kernel void sha256d_scan2(
+	__global const uint *midstate,
+	const uint w0,
+	const uint ntime,
+	const uint nbits,
+	const uint base_nonce,
+	__global const uint *target,
+	__global uint *found,
+	const uint max_found,
+	const uint debug_mode,
+	__global uint *debug)
+{
+	uint gid = get_global_id(0);
+	uint nonce0 = base_nonce + gid * 2;
+	uint nonce1 = nonce0 + 1;
+
+	uint2 h[8];
+#pragma unroll
+	for (int i = 0; i < 8; ++i)
+		h[i] = (uint2)(midstate[i], midstate[i]);
+
+	uint2 w[16];
+	w[0] = (uint2)(w0, w0);
+	w[1] = (uint2)(BSWAP(ntime), BSWAP(ntime));
+	w[2] = (uint2)(BSWAP(nbits), BSWAP(nbits));
+	w[3] = (uint2)(BSWAP(nonce0), BSWAP(nonce1));
+	w[4] = (uint2)(0x80000000u, 0x80000000u);
+#pragma unroll
+	for (int i = 5; i < 15; ++i)
+		w[i] = (uint2)(0u, 0u);
+	w[15] = (uint2)(640u, 640u);
+	sha256_block2(h, w);
+
+	uint2 h2[8] = {
+		(uint2)(0x6a09e667u, 0x6a09e667u), (uint2)(0xbb67ae85u, 0xbb67ae85u),
+		(uint2)(0x3c6ef372u, 0x3c6ef372u), (uint2)(0xa54ff53au, 0xa54ff53au),
+		(uint2)(0x510e527fu, 0x510e527fu), (uint2)(0x9b05688cu, 0x9b05688cu),
+		(uint2)(0x1f83d9abu, 0x1f83d9abu), (uint2)(0x5be0cd19u, 0x5be0cd19u)
+	};
+	uint2 w2[16];
+#pragma unroll
+	for (int i = 0; i < 8; ++i)
+		w2[i] = h[i];
+	w2[8] = (uint2)(0x80000000u, 0x80000000u);
+#pragma unroll
+	for (int i = 9; i < 15; ++i)
+		w2[i] = (uint2)(0u, 0u);
+	w2[15] = (uint2)(256u, 256u);
+	sha256_block2(h2, w2);
+
+	if (debug_mode) {
+#pragma unroll
+		for (int i = 0; i < 8; ++i) {
+			debug[gid * 16 + i] = h2[i].x;
+			debug[gid * 16 + 8 + i] = h2[i].y;
+		}
+		return;
+	}
+
+	if (meets_target_lane(h2, target, 0)) {
+		uint idx = atomic_inc(&found[0]);
+		if (idx < max_found)
+			found[1 + idx] = nonce0;
+	}
+	if (meets_target_lane(h2, target, 1)) {
+		uint idx = atomic_inc(&found[0]);
+		if (idx < max_found)
+			found[1 + idx] = nonce1;
+	}
+}

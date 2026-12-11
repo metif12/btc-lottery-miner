@@ -15,6 +15,7 @@ fn main() {
 		'selftest' { cmd_selftest() }
 		'bench' { cmd_bench(rest) }
 		'odds' { cmd_odds(rest) }
+		'stats' { cmd_stats(rest) }
 		'mine' { cmd_mine(rest) }
 		else { print_help() }
 	}
@@ -28,6 +29,7 @@ fn print_help() {
 	println('  v run . selftest                    cross-check the GPU kernel against V')
 	println('  v run . bench [--seconds N] [--gpu N]')
 	println('  v run . odds [--hashrate H] [--difficulty D]')
+	println('  v run . stats [--samples N]         bit-balance and avalanche checks')
 	println('  v run . mine [--address ADDR] [--pool HOST] [--port P] [--worker W]')
 	println('                [--gpu N] [--chunk N] [--seconds N]')
 	println('')
@@ -100,6 +102,7 @@ fn cmd_bench(args []string) {
 	secs := arg_f64(args, '--seconds', 10.0)
 	chunk := u32(arg_int(args, '--chunk', 1 << 24))
 	gpu_idx := arg_int(args, '--gpu', -1)
+	wide := arg_int(args, '--wide', 0) == 1
 	mut g := open_gpu(gpu_idx) or {
 		println('[gpu] ${err}')
 		return
@@ -111,7 +114,7 @@ fn cmd_bench(args []string) {
 	if local > 0 && local <= 1024 {
 		g.local_size = u32(local)
 	}
-	println('[bench] local work size ${g.local_size}')
+	println('[bench] local work size ${g.local_size}  mode ${if wide { '2-way' } else { '1-way' }}')
 	header := hex_to_bytes(genesis_header_hex)
 	mid := header_midstate(header[0..64])
 	ntime := le_u32(header, 68)
@@ -122,7 +125,11 @@ fn cmd_bench(args []string) {
 	mut nonce := u32(0)
 	start := time.now()
 	for time.since(start).seconds() < secs {
-		gpu_scan(mut g, mid, w0, ntime, nbits, nonce, chunk, target)
+		if wide {
+			gpu_scan_wide(mut g, mid, w0, ntime, nbits, nonce, chunk, target)
+		} else {
+			gpu_scan(mut g, mid, w0, ntime, nbits, nonce, chunk, target)
+		}
 		nonce += chunk
 		total += chunk
 	}
